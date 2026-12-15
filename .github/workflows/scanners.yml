@@ -1,4 +1,4 @@
-name: Dual WM Divergence Scanners (1m, 3m, 5m)
+name: Test High/Low Bot Only
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  run_bots:
+  run_test_bot:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
@@ -23,22 +23,16 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run PDF Strategy Bot
+      - name: Run High/Low Test Bot
         env:
-          TELEGRAM_TOKEN_PDF: ${{ secrets.TELEGRAM_TOKEN_PDF }}
+          TELEGRAM_TOKEN_TEST: ${{ secrets.TELEGRAM_TOKEN_TEST }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot_pdf.py
+        run: python bot_test.py
 
-      - name: Run Custom Filtered Strategy Bot
-        env:
-          TELEGRAM_TOKEN_CUSTOM: ${{ secrets.TELEGRAM_TOKEN_CUSTOM }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot_custom.py
-
-      - name: Save alert states
+      - name: Save test state
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
-          git add state_pdf.json state_custom.json || true
-          git commit -m "Update dual bot states" || exit 0
+          git add state_test.json || true
+          git commit -m "Update test bot state" || exit 0
           git push
