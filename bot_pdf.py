@@ -49,7 +49,7 @@ def compute_rsi(close, period=14):
 def get_ohlc(ticker, tf):
     if tf in ("1m", "3m"):
         df = yf.download(ticker, period="1d", interval="1m", progress=False)
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 50:
             return None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
@@ -61,23 +61,23 @@ def get_ohlc(ticker, tf):
         return df.reset_index()
     else:
         df = yf.download(ticker, period="2d", interval="5m", progress=False)
-        if df is None or len(df) < 60:
+        if df is None or len(df) < 50:
             return None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         return df.dropna().reset_index()
 
-def is_choppy_pdf(o, h, l, c, start_idx, end_idx):
+def is_choppy(o, h, l, c, start_idx, end_idx):
     if end_idx <= start_idx:
         return False
     body = np.abs(c[start_idx:end_idx+1] - o[start_idx:end_idx+1])
     rng = h[start_idx:end_idx+1] - l[start_idx:end_idx+1]
     ratio = np.where(rng > 1e-9, body / rng, 0.0)
-    if np.sum(ratio < 0.25) >= 2:
+    if np.sum(ratio < 0.20) >= 3:
         return True
     dirs = np.sign(c[start_idx:end_idx+1] - o[start_idx:end_idx+1])
     dirs = dirs[dirs != 0]
-    if len(dirs) >= 3 and np.sum(dirs[1:] != dirs[:-1]) >= len(dirs) - 1:
+    if len(dirs) >= 4 and np.sum(dirs[1:] != dirs[:-1]) >= len(dirs) - 1:
         return True
     return False
 
@@ -104,4 +104,152 @@ def render_chart(df, sig, title_txt, out_path):
 
     zx = [sig["i1"], sig["im"], sig["i2"], sig["ib"]]
     zy = [sig["y1"], sig["p0"], sig["y2"], sig["entry"]]
-    ax.plot(zx, zy, color="#2962ff", linestyle="--", linewidth=2.0, marker="o", markersize=5, zorder
+    ax.plot(zx, zy, color="#2962ff", linestyle="--", linewidth=2.0, marker="o", markersize=5, zorder=5)
+
+    x0, x1 = sig["i1"], end + 2
+    ax.hlines(sig["entry"], x0, x1, colors="#ffeb3b", linestyles="-", linewidth=1.3, label="Entry (Neckline)")
+    ax.hlines(sig["sl"], x0, x1, colors="#ff1744", linestyles=":", linewidth=1.4, label="SL (1.8)")
+    ax.hlines(sig["tp1"], x0, x1, colors="#00e676", linestyles="--", linewidth=1.3, label="TP1 (-2.25)")
+    ax.hlines(sig["tp2"], x0, x1, colors="#69f0ae", linestyles="-.", linewidth=1.3, label="TP2 (-2.75)")
+
+    ax.set_title(title_txt, color="white", fontsize=10.5, fontweight="bold")
+    ax.legend(loc="upper left", facecolor="#131722", labelcolor="white", fontsize=8)
+    ax.tick_params(colors="#b2b5be", labelsize=8)
+    ax.grid(True, color="#2a2e39", linewidth=0.5, alpha=0.6)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=130)
+    plt.close(fig)
+
+def scan_pdf_rules(name, cfg, tf, state):
+    df = get_ohlc(cfg["ticker"], tf)
+    if df is None or len(df) < 45:
+        return
+
+    o = df["Open"].to_numpy(dtype=float)
+    h = df["High"].to_numpy(dtype=float)
+    l = df["Low"].to_numpy(dtype=float)
+    c = df["Close"].to_numpy(dtype=float)
+    times = df.iloc[:, 0].astype(str).to_numpy()
+    n = len(c)
+    rsi = compute_rsi(c, 14)
+
+    body_top = np.maximum(o, c)
+    body_bot = np.minimum(o, c)
+    pip = cfg["pip"]
+
+    ib = n - 2
+    if ib < 35 or np.isnan(rsi[ib]):
+        return
+
+    troughs = np.flatnonzero(
+        (body_bot[1:-1] <= body_bot[:-2]) & (body_bot[1:-1] <= body_bot[2:])
+    ) + 1
+    peaks = np.flatnonzero(
+        (body_top[1:-1] >= body_top[:-2]) & (body_top[1:-1] >= body_top[2:])
+    ) + 1
+
+    key_state = f"{name}_{tf}"
+
+    # 1) نموذج W (شراء) حسب قواعد الـ PDF
+    t_cand = troughs[(troughs >= ib - 14) & (troughs <= ib - 2)]
+    if len(t_cand) >= 2:
+        i1, i2 = t_cand[-2], t_cand[-1]
+        val1, val2 = body_bot[i1], body_bot[i2]
+        if (i2 - i1) >= 2 and abs(val2 - val1) <= 1.5 * pip and rsi[i2] > rsi[i1]:
+            win_t = troughs[(troughs >= i1 - 20) & (troughs <= i2)]
+            two_low = sorted([body_bot[x] for x in win_t])[:2]
+            if len(two_low) == 2 and val1 <= two_low[1] and val2 <= two_low[1]:
+                mids = [im for im in range(i1 + 1, i2) if body_top[im] > max(val1, val2)]
+                if mids:
+                    im = max(mids, key=lambda x: body_top[x])
+                    p0_top, mid_wick_h = body_top[im], h[im]
+                    p1_bot = min(val1, val2)
+                    fib_rng = p1_bot - p0_top
+
+                    main_low = np.min(body_bot[max(0, i1-35):i1+1])
+                    main_high = np.max(body_top[max(0, i1-35):i1])
+                    mid_50 = main_low + 0.5 * (main_high - main_low)
+
+                    if p0_top <= mid_50 and not is_choppy(o, h, l, c, i1, ib) and c[ib] > mid_wick_h:
+                        sig_id = f"{key_state}_BUY_{times[ib]}"
+                        if state.get(key_state) != sig_id:
+                            quality = "A+ مثالية" if (c[ib] > o[ib] and abs(val2 - val1) <= 0.5 * pip) else "قياسية"
+                            sig = {
+                                "i1": i1, "im": im, "i2": i2, "ib": ib,
+                                "y1": val1, "p0": p0_top, "y2": val2,
+                                "entry": mid_wick_h,
+                                "sl": p0_top + 1.8 * fib_rng,
+                                "tp1": p0_top + (-2.25) * fib_rng,
+                                "tp2": p0_top + (-2.75) * fib_rng,
+                            }
+                            render_chart(df, sig, f"[PDF STRATEGY] {name} {tf} | W (BUY) | {quality}", "pdf_alert.png")
+                            msg = (
+                                f"📊 **تنبيه استراتيجية PDF — شراء W ({name} | {tf})**\n"
+                                f"• الجودة: **{quality}**\n"
+                                f"• وقت الكسر: `{times[ib]}`\n"
+                                f"• الدايفرجنس RSI: `{rsi[i1]:.1f} -> {rsi[i2]:.1f}`\n"
+                                f"• منطقة الدخول (إعادة اختبار): `{sig['entry']:.5f}`\n"
+                                f"• وقف الخسارة (1.8): `{sig['sl']:.5f}`\n"
+                                f"• الهدف الأول TP1 (-2.25): `{sig['tp1']:.5f}`\n"
+                                f"• الهدف الثاني TP2 (-2.75): `{sig['tp2']:.5f}`"
+                            )
+                            send_photo(msg, "pdf_alert.png")
+                            state[key_state] = sig_id
+                            save_state(state)
+                            return
+
+    # 2) نموذج M (بيع) حسب قواعد الـ PDF
+    p_cand = peaks[(peaks >= ib - 14) & (peaks <= ib - 2)]
+    if len(p_cand) >= 2:
+        i1, i2 = p_cand[-2], p_cand[-1]
+        val1, val2 = body_top[i1], body_top[i2]
+        if (i2 - i1) >= 2 and abs(val2 - val1) <= 1.5 * pip and rsi[i2] < rsi[i1]:
+            win_p = peaks[(peaks >= i1 - 20) & (peaks <= i2)]
+            two_high = sorted([body_top[x] for x in win_p], reverse=True)[:2]
+            if len(two_high) == 2 and val1 >= two_high[1] and val2 >= two_high[1]:
+                mids = [im for im in range(i1 + 1, i2) if body_bot[im] < min(val1, val2)]
+                if mids:
+                    im = min(mids, key=lambda x: body_bot[x])
+                    p0_bot, mid_wick_l = body_bot[im], l[im]
+                    p1_top = max(val1, val2)
+                    fib_rng = p1_top - p0_bot
+
+                    main_high = np.max(body_top[max(0, i1-35):i1+1])
+                    main_low = np.min(body_bot[max(0, i1-35):i1])
+                    mid_50 = main_low + 0.5 * (main_high - main_low)
+
+                    if p0_bot >= mid_50 and not is_choppy(o, h, l, c, i1, ib) and c[ib] < mid_wick_l:
+                        sig_id = f"{key_state}_SELL_{times[ib]}"
+                        if state.get(key_state) != sig_id:
+                            quality = "A+ مثالية" if (c[ib] < o[ib] and abs(val2 - val1) <= 0.5 * pip) else "قياسية"
+                            sig = {
+                                "i1": i1, "im": im, "i2": i2, "ib": ib,
+                                "y1": val1, "p0": p0_bot, "y2": val2,
+                                "entry": mid_wick_l,
+                                "sl": p0_bot + 1.8 * fib_rng,
+                                "tp1": p0_bot + (-2.25) * fib_rng,
+                                "tp2": p0_bot + (-2.75) * fib_rng,
+                            }
+                            render_chart(df, sig, f"[PDF STRATEGY] {name} {tf} | M (SELL) | {quality}", "pdf_alert.png")
+                            msg = (
+                                f"📊 **تنبيه استراتيجية PDF — بيع M ({name} | {tf})**\n"
+                                f"• الجودة: **{quality}**\n"
+                                f"• وقت الكسر: `{times[ib]}`\n"
+                                f"• الدايفرجنس RSI: `{rsi[i1]:.1f} -> {rsi[i2]:.1f}`\n"
+                                f"• منطقة الدخول (إعادة اختبار): `{sig['entry']:.5f}`\n"
+                                f"• وقف الخسارة (1.8): `{sig['sl']:.5f}`\n"
+                                f"• الهدف الأول TP1 (-2.25): `{sig['tp1']:.5f}`\n"
+                                f"• الهدف الثاني TP2 (-2.75): `{sig['tp2']:.5f}`"
+                            )
+                            send_photo(msg, "pdf_alert.png")
+                            state[key_state] = sig_id
+                            save_state(state)
+
+if __name__ == "__main__":
+    st = load_state()
+    for sym, cfg in SYMBOLS.items():
+        for tf in TIMEFRAMES:
+            try:
+                scan_pdf_rules(sym, cfg, tf, st)
+            except Exception as e:
+                print(f"PDF Bot Error {sym} {tf}: {e}")
