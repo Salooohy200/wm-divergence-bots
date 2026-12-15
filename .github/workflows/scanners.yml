@@ -1,0 +1,44 @@
+name: Dual WM Divergence Scanners (1m, 3m, 5m)
+
+on:
+  schedule:
+    - cron: '*/2 * * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run_bots:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run PDF Strategy Bot
+        env:
+          TELEGRAM_TOKEN_PDF: ${{ secrets.TELEGRAM_TOKEN_PDF }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python bot_pdf.py
+
+      - name: Run Custom Filtered Strategy Bot
+        env:
+          TELEGRAM_TOKEN_CUSTOM: ${{ secrets.TELEGRAM_TOKEN_CUSTOM }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python bot_custom.py
+
+      - name: Save alert states
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add state_pdf.json state_custom.json || true
+          git commit -m "Update dual bot states" || exit 0
+          git push
